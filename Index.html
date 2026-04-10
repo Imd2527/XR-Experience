@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calming WebXR Hand Tracking</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Inter', sans-serif;
+            color: white;
+        }
+        #ui-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            z-index: 10;
+            transition: opacity 0.5s;
+        }
+        h1 {
+            font-weight: 300;
+            letter-spacing: 2px;
+            margin-bottom: 10px;
+        }
+        p {
+            max-width: 400px;
+            text-align: center;
+            line-height: 1.6;
+            color: #a0a0b0;
+            margin-bottom: 30px;
+        }
+        .instructions {
+            background: rgba(255, 255, 255, 0.05);
+            padding: 20px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            margin-bottom: 30px;
+            text-align: left;
+        }
+        .instructions ul {
+            padding-left: 20px;
+            margin: 0;
+            color: #d0d0e0;
+        }
+        .instructions li {
+            margin-bottom: 8px;
+        }
+        #enter-vr-btn {
+            padding: 15px 30px;
+            font-size: 18px;
+            background: #4ecca3;
+            color: #1a1a2e;
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: transform 0.2s, background 0.2s;
+            box-shadow: 0 4px 15px rgba(78, 204, 163, 0.3);
+        }
+        #enter-vr-btn:hover {
+            transform: scale(1.05);
+            background: #5ce0b5;
+        }
+        #enter-vr-btn:disabled {
+            background: #555;
+            color: #888;
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-container">
+        <h1>LUMINA</h1>
+        <p>A calming WebXR experience. Interact with the glowing sphere using your hands or controllers.</p>
+        
+        <div class="instructions">
+            <ul>
+                <li><strong>Distance:</strong> Move hands closer/apart to resize the sphere.</li>
+                <li><strong>Pinch:</strong> Grab and move the sphere.</li>
+                <li><strong>Trails:</strong> Move hands to create glowing particles.</li>
+                <li><strong>Fallback:</strong> Click and drag with mouse if VR is unavailable.</li>
+            </ul>
+        </div>
+
+        <button id="enter-vr-btn" disabled>Checking VR Support...</button>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+        import { VRButton } from 'https://unpkg.com/three@0.160.0/examples/jsm/webxr/VRButton.js';
+        import { XRControllerModelFactory } from 'https://unpkg.com/three@0.160.0/examples/jsm/webxr/XRControllerModelFactory.js';
+        import { XRHandModelFactory } from 'https://unpkg.com/three@0.160.0/examples/jsm/webxr/XRHandModelFactory.js';
+        import { OrbitControls } from 'https://unpkg.com/three@0.160.0/examples/jsm/controls/OrbitControls.js';
+
+        let container;
+        let camera, scene, renderer;
+        let hand1, hand2;
+        let controller1, controller2;
+        let controllerGrip1, controllerGrip2;
+        
+        let sphere;
+        let grabbingHand = null;
+        let grabOffset = new THREE.Vector3();
+        
+        const particles = [];
+        const particleGeometry = new THREE.BufferGeometry();
+        const particleMaterial = new THREE.PointsMaterial({
+            color: 0x4ecca3,
+            size: 0.02,
+            transparent: true,
+            opacity: 0.8,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+        
+        const MAX_PARTICLES = 200;
+        const particlePositions = new Float32Array(MAX_PARTICLES * 3);
+        const particleAges = new Float32Array(MAX_PARTICLES);
+        let particleIndex = 0;
+        
+        let particleSystem;
+        
+        const baseColor = new THREE.Color(0x4ecca3);
+        const grabColor = new THREE.Color(0xff7b54);
+        
+        let controls;
+
+        // Mouse fallback
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+
+        init();
+        animate();
+
+        function init() {
+            container = document.createElement('div');
+            document.body.appendChild(container);
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x16213e);
+            scene.fog = new THREE.FogExp2(0x16213e, 0.2);
+
+            camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 20);
+            camera.position.set(0, 1.6, 3);
+
+            // Lights
+            const ambient = new THREE.AmbientLight(0x404040, 2);
+            scene.add(ambient);
+
+            const light = new THREE.DirectionalLight(0xffffff, 2);
+            light.position.set(1, 1, 1).normalize();
+            scene.add(light);
+            
+            const pointLight = new THREE.PointLight(0x4ecca3, 5, 10);
+            pointLight.position.set(0, 1.5, -1);
+            scene.add(pointLight);
+
+            // Sphere
+            const geometry = new THREE.IcosahedronGeometry(0.2, 4);
+            const material = new THREE.MeshStandardMaterial({
+                color: baseColor,
+                emissive: baseColor,
+                emissiveIntensity: 0.5,
+                roughness: 0.2,
+                metalness: 0.8,
+                wireframe: true
+            });
+            sphere = new THREE.Mesh(geometry, material);
+            sphere.position.set(0, 1.5, -1);
+            scene.add(sphere);
+            
+            // Inner solid sphere
+            const innerGeo = new THREE.IcosahedronGeometry(0.18, 4);
+            const innerMat = new THREE.MeshStandardMaterial({
+                color: 0x1a1a2e,
+                roughness: 0.8,
+                metalness: 0.2
+            });
+            const innerSphere = new THREE.Mesh(innerGeo, innerMat);
+            sphere.add(innerSphere);
+
+            // Particles
+            particleGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+            particleSystem = new THREE.Points(particleGeometry, particleMaterial);
+            scene.add(particleSystem);
+            
+            for(let i=0; i<MAX_PARTICLES; i++) {
+                particleAges[i] = 999; // dead
+            }
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            container.appendChild(renderer.domElement);
+
+            // Controls (Fallback)
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 1.5, -1);
+            controls.update();
+
+            // Setup VR UI
+            const vrButton = VRButton.createButton(renderer);
+            vrButton.style.display = 'none'; // Hide default button
+            document.body.appendChild(vrButton);
+            
+            const customBtn = document.getElementById('enter-vr-btn');
+            
+            if ('xr' in navigator) {
+                navigator.xr.isSessionSupported('immersive-vr').then((supported) => {
+                    if (supported) {
+                        customBtn.textContent = 'Enter VR';
+                        customBtn.disabled = false;
+                        customBtn.addEventListener('click', () => {
+                            vrButton.click();
+                        });
+                    } else {
+                        customBtn.textContent = 'VR Not Supported - Use Mouse';
+                        customBtn.disabled = false;
+                        customBtn.addEventListener('click', () => {
+                            document.getElementById('ui-container').style.opacity = '0';
+                            setTimeout(() => {
+                                document.getElementById('ui-container').style.display = 'none';
+                            }, 500);
+                        });
+                    }
+                });
+            } else {
+                customBtn.textContent = 'WebXR Not Available - Use Mouse';
+                customBtn.disabled = false;
+                customBtn.addEventListener('click', () => {
+                    document.getElementById('ui-container').style.opacity = '0';
+                    setTimeout(() => {
+                        document.getElementById('ui-container').style.display = 'none';
+                    }, 500);
+                });
+            }
+
+            renderer.xr.addEventListener('sessionstart', () => {
+                document.getElementById('ui-container').style.display = 'none';
+            });
+            
+            renderer.xr.addEventListener('sessionend', () => {
+                document.getElementById('ui-container').style.display = 'flex';
+                document.getElementById('ui-container').style.opacity = '1';
+            });
+
+            // Controllers
+            controller1 = renderer.xr.getController(0);
+            scene.add(controller1);
+
+            controller2 = renderer.xr.getController(1);
+            scene.add(controller2);
+
+            const controllerModelFactory = new XRControllerModelFactory();
+            const handModelFactory = new XRHandModelFactory();
+
+            // Hand 1
+            controllerGrip1 = renderer.xr.getControllerGrip(0);
+            controllerGrip1.add(controllerModelFactory.createControllerModel(controllerGrip1));
+            scene.add(controllerGrip1);
+
+            hand1 = renderer.xr.getHand(0);
+            hand1.add(handModelFactory.createHandModel(hand1, "mesh"));
+            scene.add(hand1);
+
+            // Hand 2
+            controllerGrip2 = renderer.xr.getControllerGrip(1);
+            controllerGrip2.add(controllerModelFactory.createControllerModel(controllerGrip2));
+            scene.add(controllerGrip2);
+
+            hand2 = renderer.xr.getHand(1);
+            hand2.add(handModelFactory.createHandModel(hand2, "mesh"));
+            scene.add(hand2);
+
+            // Hand events
+            hand1.addEventListener('pinchstart', onPinchStart);
+            hand1.addEventListener('pinchend', onPinchEnd);
+            hand2.addEventListener('pinchstart', onPinchStart);
+            hand2.addEventListener('pinchend', onPinchEnd);
+            
+            // Controller events (fallback for no hand tracking)
+            controller1.addEventListener('selectstart', onPinchStart);
+            controller1.addEventListener('selectend', onPinchEnd);
+            controller2.addEventListener('selectstart', onPinchStart);
+            controller2.addEventListener('selectend', onPinchEnd);
+
+            // Mouse events for fallback
+            renderer.domElement.addEventListener('mousedown', onMouseDown);
+            renderer.domElement.addEventListener('mousemove', onMouseMove);
+            renderer.domElement.addEventListener('mouseup', onMouseUp);
+            renderer.domElement.addEventListener('wheel', onMouseWheel);
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+        
+        function onPinchStart(event) {
+            const controller = event.target;
+            
+            // Check distance to sphere
+            const distance = controller.position.distanceTo(sphere.position);
+            
+            if (distance < sphere.scale.x * 0.3 + 0.1) {
+                grabbingHand = controller;
+                sphere.material.color.copy(grabColor);
+                sphere.material.emissive.copy(grabColor);
+                
+                // Calculate offset
+                grabOffset.copy(sphere.position).sub(controller.position);
+            }
+        }
+        
+        function onPinchEnd(event) {
+            if (grabbingHand === event.target) {
+                grabbingHand = null;
+                sphere.material.color.copy(baseColor);
+                sphere.material.emissive.copy(baseColor);
+            }
+        }
+
+        // Mouse fallback functions
+        function onMouseDown(event) {
+            if (renderer.xr.isPresenting) return;
+            isDragging = true;
+            previousMousePosition = { x: event.clientX, y: event.clientY };
+            sphere.material.color.copy(grabColor);
+            sphere.material.emissive.copy(grabColor);
+        }
+
+        function onMouseMove(event) {
+            if (renderer.xr.isPresenting || !isDragging) return;
+            
+            const deltaMove = {
+                x: event.clientX - previousMousePosition.x,
+                y: event.clientY - previousMousePosition.y
+            };
+            
+            sphere.position.x += deltaMove.x * 0.005;
+            sphere.position.y -= deltaMove.y * 0.005;
+            
+            previousMousePosition = { x: event.clientX, y: event.clientY };
+            
+            // Emit particles from mouse
+            emitParticle(sphere.position);
+        }
+
+        function onMouseUp(event) {
+            if (renderer.xr.isPresenting) return;
+            isDragging = false;
+            sphere.material.color.copy(baseColor);
+            sphere.material.emissive.copy(baseColor);
+        }
+        
+        function onMouseWheel(event) {
+            if (renderer.xr.isPresenting) return;
+            const scaleChange = event.deltaY * -0.001;
+            const newScale = Math.max(0.5, Math.min(3.0, sphere.scale.x + scaleChange));
+            sphere.scale.setScalar(newScale);
+        }
+
+        function emitParticle(position) {
+            const idx = particleIndex % MAX_PARTICLES;
+            particlePositions[idx * 3] = position.x + (Math.random() - 0.5) * 0.1;
+            particlePositions[idx * 3 + 1] = position.y + (Math.random() - 0.5) * 0.1;
+            particlePositions[idx * 3 + 2] = position.z + (Math.random() - 0.5) * 0.1;
+            particleAges[idx] = 0;
+            particleIndex++;
+            particleGeometry.attributes.position.needsUpdate = true;
+        }
+
+        function updateParticles(delta) {
+            const positions = particleGeometry.attributes.position.array;
+            
+            for(let i=0; i<MAX_PARTICLES; i++) {
+                if (particleAges[i] < 2.0) {
+                    particleAges[i] += delta;
+                    
+                    // Float up slowly
+                    positions[i * 3 + 1] += delta * 0.2;
+                    
+                    // Wiggle
+                    positions[i * 3] += Math.sin(particleAges[i] * 10 + i) * 0.005;
+                    positions[i * 3 + 2] += Math.cos(particleAges[i] * 10 + i) * 0.005;
+                    
+                    if (particleAges[i] >= 2.0) {
+                        // Move far away when dead
+                        positions[i * 3] = 999;
+                        positions[i * 3 + 1] = 999;
+                        positions[i * 3 + 2] = 999;
+                    }
+                }
+            }
+            particleGeometry.attributes.position.needsUpdate = true;
+        }
+
+        function animate() {
+            renderer.setAnimationLoop(render);
+        }
+
+        const clock = new THREE.Clock();
+
+        function render() {
+            const delta = clock.getDelta();
+            const time = clock.getElapsedTime();
+
+            // Idle animation for sphere
+            if (!grabbingHand && !isDragging) {
+                sphere.rotation.x += 0.5 * delta;
+                sphere.rotation.y += 0.2 * delta;
+                sphere.position.y = 1.5 + Math.sin(time * 2) * 0.1;
+            }
+
+            // Handle grabbing
+            if (grabbingHand) {
+                sphere.position.copy(grabbingHand.position).add(grabOffset);
+                sphere.rotation.x += 1.0 * delta;
+                sphere.rotation.y += 1.0 * delta;
+            }
+
+            // Handle two-hand scaling
+            if (renderer.xr.isPresenting && !grabbingHand) {
+                let p1, p2;
+                
+                // Check hands first, fallback to controllers
+                if (hand1 && hand2 && hand1.visible && hand2.visible) {
+                    p1 = hand1.position;
+                    p2 = hand2.position;
+                } else if (controller1 && controller2 && controller1.visible && controller2.visible) {
+                    p1 = controller1.position;
+                    p2 = controller2.position;
+                }
+                
+                if (p1 && p2) {
+                    const dist = p1.distanceTo(p2);
+                    // Map distance (0.1 to 1.0) to scale (0.5 to 3.0)
+                    const targetScale = Math.max(0.5, Math.min(3.0, dist * 3));
+                    
+                    // Smooth scaling
+                    sphere.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.1);
+                }
+            }
+
+            // Emit particles from hands/controllers
+            if (renderer.xr.isPresenting) {
+                if (hand1 && hand1.visible) emitParticle(hand1.position);
+                else if (controller1 && controller1.visible) emitParticle(controller1.position);
+                
+                if (hand2 && hand2.visible) emitParticle(hand2.position);
+                else if (controller2 && controller2.visible) emitParticle(controller2.position);
+            }
+
+            updateParticles(delta);
+
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
